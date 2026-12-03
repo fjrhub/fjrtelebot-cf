@@ -10,87 +10,82 @@ const formatUSD = (num: number) =>
 const formatIDR = (num: number) =>
   new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(num);
 
+// ✅ Mapping ke CoinGecko ID (lebih reliable dari CF Workers)
 const coins = [
-  { symbol: "BTCUSDT", display: "BTC" },
-  { symbol: "ETHUSDT", display: "ETH" },
-  { symbol: "BNBUSDT", display: "BNB" },
-  { symbol: "SOLUSDT", display: "SOL" },
-  { symbol: "XRPUSDT", display: "XRP" },
-  { symbol: "DOGEUSDT", display: "DOGE" },
-  { symbol: "XAUTUSDT", display: "XAUT" },
-  { symbol: "HYPEUSDT", display: "HYPE" },
-  { symbol: "TAOUSDT", display: "TAO" },
-  { symbol: "PEPEUSDT", display: "PEPE" },
-  { symbol: "LINKUSDT", display: "LINK" },
-  { symbol: "ARBUSDT", display: "ARB" },
+  { display: "BTC", id: "bitcoin" },
+  { display: "ETH", id: "ethereum" },
+  { display: "BNB", id: "binancecoin" },
+  { display: "SOL", id: "solana" },
+  { display: "XRP", id: "ripple" },
+  { display: "DOGE", id: "dogecoin" },
+  { display: "XAUT", id: "tether-gold" },
+  { display: "HYPE", id: "hyperliquid" },
+  { display: "TAO", id: "bittensor" },
+  { display: "PEPE", id: "pepe" },
+  { display: "LINK", id: "chainlink" },
+  { display: "ARB", id: "arbitrum" },
 ];
 
-interface BinanceTicker {
-  symbol: string;
-  lastPrice: string;
+interface CoinGeckoMarket {
+  id: string;
+  current_price: number;
 }
 
-interface CoinGeckoPrice {
-  tether: {
-    idr: number;
-  };
-}
-
-// ✅ Terima env sebagai parameter kedua
 export function registerBtcCommand(bot: Bot, env: Env) {
   bot.command("btc", async (ctx) => {
     try {
-      // ✅ Tambahkan headers agar tidak diblokir (403) oleh Binance
-      const binanceRes = await fetch("https://api.binance.com/api/v3/ticker/24hr", {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-          "Accept": "application/json",
-        },
-      });
+      const ids = coins.map((c) => c.id).join(",");
+      const headers = {
+        Accept: "application/json",
+        "User-Agent": "Mozilla/5.0",
+      };
 
-      if (!binanceRes.ok) {
-        throw new Error(`Binance HTTP error! status: ${binanceRes.status} ${binanceRes.statusText}`);
+      // ✅ 1 request untuk semua koin dalam USD (efisien, hemat rate limit)
+      const usdRes = await fetch(
+        `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${ids}&order=market_cap_desc&per_page=250&page=1&sparkline=false`,
+        { headers }
+      );
+      if (!usdRes.ok) {
+        throw new Error(`CoinGecko USD HTTP error! status: ${usdRes.status} ${usdRes.statusText}`);
       }
-      
-      const binanceData = await binanceRes.json() as BinanceTicker[];
+      const usdData = (await usdRes.json()) as CoinGeckoMarket[];
 
-      const dataMap = binanceData.reduce((acc: Record<string, BinanceTicker>, curr: BinanceTicker) => {
-        acc[curr.symbol] = curr;
+      // ✅ 1 request untuk semua koin dalam IDR
+      const idrRes = await fetch(
+        `https://api.coingecko.com/api/v3/coins/markets?vs_currency=idr&ids=${ids}&order=market_cap_desc&per_page=250&page=1&sparkline=false`,
+        { headers }
+      );
+      if (!idrRes.ok) {
+        throw new Error(`CoinGecko IDR HTTP error! status: ${idrRes.status} ${idrRes.statusText}`);
+      }
+      const idrData = (await idrRes.json()) as CoinGeckoMarket[];
+
+      // ✅ Build map untuk lookup cepat
+      const usdMap = usdData.reduce((acc: Record<string, number>, curr) => {
+        acc[curr.id] = curr.current_price;
+        return acc;
+      }, {});
+      const idrMap = idrData.reduce((acc: Record<string, number>, curr) => {
+        acc[curr.id] = curr.current_price;
         return acc;
       }, {});
 
-      let usdtToIdr = 16000;
-      try {
-        const cgRes = await fetch(
-          "https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=idr",
-          { headers: { "User-Agent": "Mozilla/5.0" } } // Tambahkan header juga di sini untuk jaga-jaga
-        );
-        if (cgRes.ok) {
-          const cgData = await cgRes.json() as CoinGeckoPrice;
-          usdtToIdr = cgData.tether.idr;
-        }
-      } catch (e) {
-        console.warn("Failed to fetch USDT/IDR exchange rate, using fallback value.");
-      }
-
       const rows = coins
         .map((coin) => {
-          const priceData = dataMap[coin.symbol];
-          if (!priceData) return null;
-
-          const priceUsdt = parseFloat(priceData.lastPrice);
-          const priceIdr = priceUsdt * usdtToIdr;
+          const priceUsd = usdMap[coin.id];
+          const priceIdr = idrMap[coin.id];
+          if (priceUsd === undefined) return null;
 
           return {
             symbol: coin.display,
-            usd: `$${formatUSD(priceUsdt)}`,
-            idr: `Rp${formatIDR(priceIdr)}`,
+            usd: `$${formatUSD(priceUsd)}`,
+            idr: `Rp${formatIDR(priceIdr ?? priceUsd * 16000)}`, // fallback jika IDR gagal
           };
         })
         .filter(Boolean) as { symbol: string; usd: string; idr: string }[];
 
       if (rows.length === 0) {
-        return ctx.reply("❌ Price data is not available on Binance.");
+        return ctx.reply("❌ Price data is not available.");
       }
 
       const maxSymbol = Math.max(...rows.map((r) => r.symbol.length));
@@ -104,16 +99,14 @@ export function registerBtcCommand(bot: Bot, env: Env) {
         )
         .join("\n");
 
-      const message = `💰 *Crypto Prices*\n\n\`\`\`\n${table}\n\`\`\`\n\n📊 *USDT/IDR Rate:* Rp${formatIDR(usdtToIdr)}\n\n_Source: Binance (Spot) + CoinGecko (IDR Rate)_`;
+      const message = `💰 *Crypto Prices*\n\n\`\`\`\n${table}\n\`\`\`\n\n_Source: CoinGecko_`;
 
       await ctx.reply(message, { parse_mode: "Markdown" });
     } catch (err: any) {
       console.error("Crypto price fetch error:", err);
-
-      // 1. Pesan umum untuk pengguna yang mengetik command
       await ctx.reply("❌ Failed to fetch crypto prices. Please try again later.");
 
-      // 2. Kirim log error detail HANYA ke CHAT_ID (Admin)
+      // ✅ Kirim log error detail HANYA ke CHAT_ID (Admin)
       if (env.CHAT_ID) {
         const errorMsg = `🚨 *Bot Error Alert*\n\n*Command:* /btc\n*Error:* \`${err.message}\`\n*Time:* ${new Date().toISOString()}`;
         try {
