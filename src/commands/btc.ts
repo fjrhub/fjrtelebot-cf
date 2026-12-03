@@ -1,4 +1,5 @@
 import { Bot } from "grammy";
+import { Env } from "../types";
 
 const formatUSD = (num: number) =>
   new Intl.NumberFormat("en-US", {
@@ -24,7 +25,6 @@ const coins = [
   { symbol: "ARBUSDT", display: "ARB" },
 ];
 
-// ✅ Definisi tipe data untuk response API
 interface BinanceTicker {
   symbol: string;
   lastPrice: string;
@@ -36,14 +36,22 @@ interface CoinGeckoPrice {
   };
 }
 
-export function registerBtcCommand(bot: Bot) {
+// ✅ Terima env sebagai parameter kedua
+export function registerBtcCommand(bot: Bot, env: Env) {
   bot.command("btc", async (ctx) => {
     try {
-      // 1. Fetch ALL price data from Binance
-      const binanceRes = await fetch("https://api.binance.com/api/v3/ticker/24hr");
-      if (!binanceRes.ok) throw new Error(`Binance HTTP error! status: ${binanceRes.status}`);
+      // ✅ Tambahkan headers agar tidak diblokir (403) oleh Binance
+      const binanceRes = await fetch("https://api.binance.com/api/v3/ticker/24hr", {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+          "Accept": "application/json",
+        },
+      });
+
+      if (!binanceRes.ok) {
+        throw new Error(`Binance HTTP error! status: ${binanceRes.status} ${binanceRes.statusText}`);
+      }
       
-      // ✅ Tambahkan type assertion di sini
       const binanceData = await binanceRes.json() as BinanceTicker[];
 
       const dataMap = binanceData.reduce((acc: Record<string, BinanceTicker>, curr: BinanceTicker) => {
@@ -51,14 +59,13 @@ export function registerBtcCommand(bot: Bot) {
         return acc;
       }, {});
 
-      // 2. Fetch USDT to IDR exchange rate
-      let usdtToIdr = 16000; // Default fallback value
+      let usdtToIdr = 16000;
       try {
         const cgRes = await fetch(
-          "https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=idr"
+          "https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=idr",
+          { headers: { "User-Agent": "Mozilla/5.0" } } // Tambahkan header juga di sini untuk jaga-jaga
         );
         if (cgRes.ok) {
-          // ✅ Tambahkan type assertion di sini
           const cgData = await cgRes.json() as CoinGeckoPrice;
           usdtToIdr = cgData.tether.idr;
         }
@@ -66,7 +73,6 @@ export function registerBtcCommand(bot: Bot) {
         console.warn("Failed to fetch USDT/IDR exchange rate, using fallback value.");
       }
 
-      // 3. Process data
       const rows = coins
         .map((coin) => {
           const priceData = dataMap[coin.symbol];
@@ -103,7 +109,19 @@ export function registerBtcCommand(bot: Bot) {
       await ctx.reply(message, { parse_mode: "Markdown" });
     } catch (err: any) {
       console.error("Crypto price fetch error:", err);
+
+      // 1. Pesan umum untuk pengguna yang mengetik command
       await ctx.reply("❌ Failed to fetch crypto prices. Please try again later.");
+
+      // 2. Kirim log error detail HANYA ke CHAT_ID (Admin)
+      if (env.CHAT_ID) {
+        const errorMsg = `🚨 *Bot Error Alert*\n\n*Command:* /btc\n*Error:* \`${err.message}\`\n*Time:* ${new Date().toISOString()}`;
+        try {
+          await bot.api.sendMessage(env.CHAT_ID, errorMsg, { parse_mode: "Markdown" });
+        } catch (adminErr) {
+          console.error("Failed to send error log to admin:", adminErr);
+        }
+      }
     }
   });
 }

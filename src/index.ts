@@ -12,14 +12,12 @@ export default {
         return new Response("❌ BOT_TOKEN belum di-set! Cek Settings → Variables.", { status: 500 });
       }
 
-      // 1. Buat bot
       const bot = createBot(env);
 
-      // 2. Daftarkan semua command dan handler
-      registerAllCommands(bot);
+      // ✅ Oper env ke registerAllCommands
+      registerAllCommands(bot, env);
       registerAllHandlers(bot);
 
-      // 3. Tangani request webhook
       if (request.method === "POST") {
         const handler = webhookCallback(bot, "cloudflare-mod");
         return await handler(request);
