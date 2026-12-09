@@ -24,13 +24,9 @@ const coins = [
   { display: "BNB", symbol: "BNBUSDT", cgId: "binancecoin" },
   { display: "SOL", symbol: "SOLUSDT", cgId: "solana" },
   { display: "XRP", symbol: "XRPUSDT", cgId: "ripple" },
-  { display: "DOGE", symbol: "DOGEUSDT", cgId: "dogecoin" },
   { display: "XAUT", symbol: "XAUTUSDT", cgId: "tether-gold" },
   { display: "HYPE", symbol: "HYPEUSDT", cgId: "hyperliquid" },
   { display: "TAO", symbol: "TAOUSDT", cgId: "bittensor" },
-  { display: "PEPE", symbol: "PEPEUSDT", cgId: "pepe" },
-  { display: "LINK", symbol: "LINKUSDT", cgId: "chainlink" },
-  { display: "ARB", symbol: "ARBUSDT", cgId: "arbitrum" },
 ];
 
 interface PriceResult {
