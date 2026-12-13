@@ -1,5 +1,6 @@
 // src/poll.ts
 declare const process: any;
+import "dotenv/config";
 
 import { createBot } from "./bot";
 import { registerAllCommands } from "./commands";
