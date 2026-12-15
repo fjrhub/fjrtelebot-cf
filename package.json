@@ -1,7 +1,10 @@
 {
   "name": "fjrtelebot-cf",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
+  "scripts": {
+    "dev": "npx tsx src/poll.ts"
+  },
   "dependencies": {
     "dotenv": "^18.0.10",
     "grammy": "^1.20.0"
