@@ -1,7 +1,7 @@
 import { Bot } from "grammy";
-import { registerMessageHandler } from "./message";
+import { registerUrlDetector } from "./url-detector";
 
 export function registerAllHandlers(bot: Bot) {
-  registerMessageHandler(bot);
+  registerUrlDetector(bot);
   // Tambahkan handler lain di sini, contoh: registerCallbackHandler(bot);
 }
