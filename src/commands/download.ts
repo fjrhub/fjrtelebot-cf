@@ -3,17 +3,28 @@ import { Context, InputFile } from "grammy";
 // --- Constants ---
 const API_BASE_URL = "https://api-faa.my.id/faa";
 const MAX_MEDIA_GROUP_SIZE = 10;
+const DOWNLOAD_CONCURRENCY = 2; // Batas download bersamaan agar aman di memori 128 MB Cloudflare Workers
 const BATCH_DELAY_MS = 800;
-const DEFAULT_HEADERS = {
-  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-  "Referer": "https://www.tiktok.com/",
-  "Origin": "https://www.tiktok.com",
-  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-  "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
-  "Sec-Fetch-Dest": "document",
-  "Sec-Fetch-Mode": "navigate",
-  "Sec-Fetch-Site": "cross-site",
+
+const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+const API_HEADERS: Record<string, string> = {
+  "User-Agent": USER_AGENT,
+  Accept: "application/json",
 };
+
+function getMediaHeaders(platform: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "User-Agent": USER_AGENT,
+  };
+  if (platform === "TikTok") {
+    headers["Referer"] = "https://www.tiktok.com/";
+  } else if (platform === "Instagram") {
+    headers["Referer"] = "https://www.instagram.com/";
+  }
+  return headers;
+}
 
 // --- Main Execution ---
 export async function executeDownload(
@@ -42,9 +53,17 @@ export async function executeDownload(
     }
 
     const apiUrl = `${API_BASE_URL}${endpoint}?url=${encodeURIComponent(url)}`;
-    const apiRes = await fetch(apiUrl, { headers: DEFAULT_HEADERS });
-    
-    if (!apiRes.ok) throw new Error(`API Downloader HTTP ${apiRes.status}`);
+    const apiRes = await fetch(apiUrl, { headers: API_HEADERS });
+
+    if (!apiRes.ok) {
+      throw new Error(`API Downloader HTTP ${apiRes.status}`);
+    }
+
+    // Pastikan response benar-benar JSON (bukan halaman HTML challenge Cloudflare)
+    const contentType = apiRes.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) {
+      throw new Error(`API mengembalikan respons non-JSON (${contentType || "unknown"})`);
+    }
 
     const apiData = (await apiRes.json()) as any;
     if (!apiData.status || !apiData.result) {
@@ -55,9 +74,9 @@ export async function executeDownload(
     const caption = `📥 Sender: <a href="tg://user?id=${userId}">${mention}</a>`;
 
     if (platform === "Instagram") {
-      await handleInstagram(ctx, result, excludedSlides, caption);
+      await handleInstagram(ctx, result, excludedSlides, caption, platform);
     } else if (platform === "TikTok") {
-      await handleTikTok(ctx, result, excludedSlides, caption);
+      await handleTikTok(ctx, result, excludedSlides, caption, platform);
     }
   } catch (err: any) {
     console.error(`[Download Error] ChatId: ${chatId} |`, err.message);
@@ -72,11 +91,12 @@ async function handleInstagram(
   ctx: Context,
   result: any,
   excludedSlides: number[],
-  caption: string
+  caption: string,
+  platform: string
 ) {
   let mediaUrls = result.url;
   if (typeof mediaUrls === "string") mediaUrls = [mediaUrls];
-  
+
   if (!Array.isArray(mediaUrls) || mediaUrls.length === 0) {
     throw new Error("Tidak ada media di hasil API Instagram.");
   }
@@ -86,9 +106,9 @@ async function handleInstagram(
     metaIsVideo === true || metaIsVideo === "true" || mediaUrls[0].includes(".mp4");
 
   if (isVideo || mediaUrls.length === 1) {
-    await sendSingleMedia(ctx, mediaUrls[0], isVideo, caption);
+    await sendSingleMedia(ctx, mediaUrls[0], isVideo, caption, platform);
   } else {
-    await sendMediaGroup(ctx, mediaUrls, excludedSlides, caption);
+    await sendMediaGroup(ctx, mediaUrls, excludedSlides, caption, platform);
   }
 }
 
@@ -96,7 +116,8 @@ async function handleTikTok(
   ctx: Context,
   result: any,
   excludedSlides: number[],
-  caption: string
+  caption: string,
+  platform: string
 ) {
   if (result.type === "video") {
     const videoUrl =
@@ -104,7 +125,7 @@ async function handleTikTok(
       result.alternatives?.hd ||
       (typeof result.data === "string" ? result.data : null);
     if (!videoUrl) throw new Error("URL video TikTok tidak ditemukan.");
-    await sendSingleMedia(ctx, videoUrl, true, caption);
+    await sendSingleMedia(ctx, videoUrl, true, caption, platform);
   } else if (result.type === "image") {
     let imageUrls: string[] = [];
     if (Array.isArray(result.data)) imageUrls = result.data;
@@ -112,7 +133,7 @@ async function handleTikTok(
     else if (typeof result.data === "string") imageUrls = [result.data];
 
     if (imageUrls.length === 0) throw new Error("Tidak ada gambar di hasil API TikTok.");
-    await sendMediaGroup(ctx, imageUrls, excludedSlides, caption);
+    await sendMediaGroup(ctx, imageUrls, excludedSlides, caption, platform);
   } else {
     throw new Error(`Tipe TikTok tidak dikenali: ${result.type}`);
   }
@@ -123,14 +144,17 @@ async function sendSingleMedia(
   ctx: Context,
   mediaUrl: string,
   isVideo: boolean,
-  caption: string
+  caption: string,
+  platform: string
 ) {
-  const res = await fetch(mediaUrl, { headers: DEFAULT_HEADERS });
+  const res = await fetch(mediaUrl, { headers: getMediaHeaders(platform) });
   if (!res.ok) throw new Error(`Gagal download media: HTTP ${res.status}`);
-  if (!res.body) throw new Error("Response body kosong.");
+
+  const buffer = await res.arrayBuffer();
+  if (buffer.byteLength === 0) throw new Error("File media kosong.");
 
   const ext = isVideo ? ".mp4" : ".jpeg";
-  const inputFile = new InputFile(res.body, `media_${Date.now()}${ext}`);
+  const inputFile = new InputFile(new Uint8Array(buffer), `media_${Date.now()}${ext}`);
 
   if (isVideo) {
     await ctx.api.sendVideo(ctx.chat!.id, inputFile, {
@@ -147,7 +171,8 @@ async function sendMediaGroup(
   ctx: Context,
   mediaUrls: string[],
   excludedSlides: number[],
-  caption: string
+  caption: string,
+  platform: string
 ) {
   const excludeSet = new Set(
     Array.isArray(excludedSlides)
@@ -166,40 +191,55 @@ async function sendMediaGroup(
     groups.push(filteredUrls.slice(i, i + MAX_MEDIA_GROUP_SIZE));
   }
 
+  const mediaHeaders = getMediaHeaders(platform);
+
   for (let i = 0; i < groups.length; i++) {
     const chunk = groups[i];
+    const mediaGroup: any[] = [];
 
-    const downloadPromises = chunk.map(async (mediaUrl, index) => {
-      try {
-        const res = await fetch(mediaUrl, { headers: DEFAULT_HEADERS });
-        if (!res.ok || !res.body) return null;
+    // Download bertahap (per DOWNLOAD_CONCURRENCY) agar tidak OOM di Cloudflare Workers
+    for (let j = 0; j < chunk.length; j += DOWNLOAD_CONCURRENCY) {
+      const subChunk = chunk.slice(j, j + DOWNLOAD_CONCURRENCY);
+      const subPromises = subChunk.map(async (mediaUrl, subIndex) => {
+        const index = j + subIndex;
+        try {
+          const res = await fetch(mediaUrl, { headers: mediaHeaders });
+          if (!res.ok) return null;
 
-        const contentType = res.headers.get("content-type") || "";
-        const typeItem: "video" | "photo" =
-          contentType.includes("video") || mediaUrl.includes(".mp4") ? "video" : "photo";
-        const ext = typeItem === "video" ? ".mp4" : ".jpeg";
-        const isFirstItem = i === 0 && index === 0;
+          const buffer = await res.arrayBuffer();
+          if (buffer.byteLength === 0) return null;
 
-        const baseMedia = {
-          media: new InputFile(res.body, `media_${Date.now()}_${index}${ext}`),
-          ...(isFirstItem ? { caption, parse_mode: "HTML" } : {}),
-        };
+          const contentType = res.headers.get("content-type") || "";
+          const typeItem: "video" | "photo" =
+            contentType.includes("video") || mediaUrl.includes(".mp4") ? "video" : "photo";
+          const ext = typeItem === "video" ? ".mp4" : ".jpeg";
+          const isFirstItem = i === 0 && index === 0;
 
-        if (typeItem === "video") {
-          return { type: "video", ...baseMedia, supports_streaming: true };
+          const baseMedia = {
+            media: new InputFile(
+              new Uint8Array(buffer),
+              `media_${Date.now()}_${index}${ext}`
+            ),
+            ...(isFirstItem ? { caption, parse_mode: "HTML" } : {}),
+          };
+
+          if (typeItem === "video") {
+            return { type: "video", ...baseMedia, supports_streaming: true };
+          }
+          return { type: "photo", ...baseMedia };
+        } catch {
+          return null;
         }
-        return { type: "photo", ...baseMedia };
-      } catch {
-        return null;
-      }
-    });
+      });
 
-    // Fix: Tambahkan type guard (item is any) untuk menghilangkan error implicit any
-    const mediaGroup = (await Promise.all(downloadPromises)).filter((item): item is any => item !== null);
+      const downloaded = (await Promise.all(subPromises)).filter(
+        (item): item is any => item !== null
+      );
+      mediaGroup.push(...downloaded);
+    }
 
     if (mediaGroup.length > 0) {
       try {
-        // Fix: Cast ke 'any' adalah cara standar & paling sederhana untuk mixed array di Grammy TS
         await ctx.api.sendMediaGroup(ctx.chat!.id, mediaGroup as any);
       } catch (err: any) {
         console.error("[Download] Gagal kirim grup, fallback per-item:", err.message);
