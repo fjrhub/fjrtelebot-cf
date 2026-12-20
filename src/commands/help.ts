@@ -2,11 +2,11 @@ import { Bot, Context } from "grammy";
 
 interface TekaTekiResponse {
   status: boolean;
-  data?: {
+  creator?: string;
+  result?: {
     soal: string;
     jawaban: string;
   };
-  timestamp?: string;
 }
 
 export function registerHelpCommand(bot: Bot) {
@@ -16,7 +16,7 @@ export function registerHelpCommand(bot: Bot) {
     try {
       await ctx.api.sendChatAction(ctx.chat.id, "typing");
 
-      const response = await fetch("https://api.siputzx.my.id/api/games/tekateki");
+      const response = await fetch("https://api-faa.my.id/faa/tekateki");
 
       if (!response.ok) {
         throw new Error(`HTTP Error: ${response.status}`);
@@ -24,8 +24,8 @@ export function registerHelpCommand(bot: Bot) {
 
       const result: TekaTekiResponse = await response.json();
 
-      if (result.status && result.data?.soal && result.data?.jawaban) {
-        const { soal, jawaban } = result.data;
+      if (result.status && result.result?.soal && result.result?.jawaban) {
+        const { soal, jawaban } = result.result;
         const message = `🧩 *Teka-Teki*\n\n${soal}\n\n🔑 *Jawaban:* ||${jawaban}||`;
         
         await ctx.reply(message, { parse_mode: "Markdown" });
